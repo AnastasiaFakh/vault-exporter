@@ -2,6 +2,8 @@ import os
 import sys
 import types
 import unittest
+from contextlib import ExitStack
+from unittest.mock import MagicMock, patch
 
 
 class _Gauge:
@@ -88,6 +90,42 @@ class PathDiscoveryTest(unittest.TestCase):
         settings = self.settings(scan_all_paths=True)
 
         self.assertEqual(list(app.discover_paths(Client(), "app", settings)), ["cs.partner/appenv"])
+
+    def test_metadata_list_excludes_deleted_versions(self):
+        client = app.VaultClient.__new__(app.VaultClient)
+        client.settings = self.settings()
+        client.session = MagicMock()
+        response = client.session.get.return_value
+        response.status_code = 200
+        response.json.return_value = {"data": {"keys": ["active-cert"]}}
+
+        self.assertEqual(client.list_metadata("common", "platform"), ["active-cert"])
+        self.assertEqual(client.session.get.call_args.kwargs["params"],
+                         {"list": "true", "exclude_deleted": "true"})
+
+    def test_walk_does_not_hide_metadata_access_errors(self):
+        client = MagicMock()
+        client.list_metadata.side_effect = app.requests.HTTPError("forbidden")
+        with self.assertRaises(app.requests.HTTPError):
+            list(app.discover_paths(client, "common", self.settings()))
+
+    def test_collection_reports_list_and_read_errors(self):
+        metric_names = ["CERT_NOT_AFTER", "CERT_DAYS_LEFT", "CERT_VALID", "CRL_NEXT_UPDATE",
+                        "CRL_DAYS_LEFT", "CRL_LAST_UPDATE", "CRL_REVOKED_CERTS", "CRL_VALID",
+                        "INVENTORY_PRESENT", "SCRAPE_SUCCESS", "SCRAPE_ERRORS", "SCRAPE_DURATION",
+                        "DISCOVERED_CERTS", "DISCOVERED_CRLS"]
+        for error_stage in ("list", "read"):
+            with self.subTest(error_stage=error_stage), ExitStack() as stack:
+                metrics = {name: stack.enter_context(patch.object(app, name)) for name in metric_names}
+                client = stack.enter_context(patch.object(app, "VaultClient")).return_value
+                if error_stage == "list":
+                    client.list_metadata.side_effect = app.requests.HTTPError("forbidden")
+                else:
+                    client.list_metadata.return_value = ["active-cert"]
+                    client.read_secret.side_effect = app.requests.HTTPError("read failed")
+                app.collect_once(self.settings())
+                metrics["SCRAPE_ERRORS"].set.assert_called_once_with(1)
+                metrics["SCRAPE_SUCCESS"].set.assert_called_once_with(0)
 
 
 if __name__ == "__main__":

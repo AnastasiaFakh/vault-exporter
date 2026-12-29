@@ -236,7 +236,7 @@ class VaultClient:
             vault_path = f"{vault_path}/{path.strip('/')}"
         response = self.session.get(
             f"{self.settings.vault_addr}{vault_path}",
-            params={"list": "true"},
+            params={"list": "true", "exclude_deleted": "true"},
             timeout=self.settings.request_timeout,
         )
         if response.status_code == 404:
@@ -264,11 +264,7 @@ def walk_metadata(client: VaultClient, mount: str, path: str, depth: int, settin
         logger.warning("Max depth reached at %s/%s", mount, path)
         return
 
-    try:
-        keys = client.list_metadata(mount, path)
-    except requests.HTTPError as exc:
-        logger.warning("Cannot list %s/%s: %s", mount, path, exc)
-        return
+    keys = client.list_metadata(mount, path)
 
     for key in keys:
         child = f"{path.rstrip('/')}/{key}".strip("/")
@@ -504,7 +500,7 @@ def collect_once(settings: Settings) -> None:
                             CRL_REVOKED_CERTS.labels(**labels).set(len(crl))
                             crl_count += 1
 
-        SCRAPE_SUCCESS.set(1)
+        SCRAPE_SUCCESS.set(1 if errors == 0 else 0)
     except Exception:
         errors += 1
         SCRAPE_SUCCESS.set(0)
